@@ -1,0 +1,811 @@
+generator client {
+    provider = "prisma-client-js"
+}
+
+datasource db {
+    provider  = "postgresql"
+    url       = env("POSTGRES_PRISMA_URL") // uses connection pooling
+    directUrl = env("POSTGRES_URL_NON_POOLING")
+}
+
+model Account {
+    id                String  @id @default(cuid())
+    userId            String
+    type              String
+    provider          String
+    providerAccountId String
+    refresh_token     String? @db.Text
+    access_token      String? @db.Text
+    expires_at        Int?
+    token_type        String?
+    scope             String?
+    id_token          String? @db.Text
+    session_state     String?
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@unique([provider, providerAccountId])
+}
+
+model Session {
+    id           String   @id @default(cuid())
+    sessionToken String   @unique
+    userId       String
+    expires      DateTime
+    user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model User {
+    id            String    @id @default(cuid())
+    name          String
+    email         String    @unique
+    password      String
+    phone         String?
+    emailVerified DateTime?
+    image         String?
+    role          Role      @default(PATIENT)
+    workshopId    String?
+    createdAt     DateTime  @default(now())
+    updatedAt     DateTime  @updatedAt
+
+    accounts Account[]
+    sessions Session[]
+    doctor   Doctor?
+    patient  Patient?
+    workshop Workshop? @relation(fields: [workshopId], references: [id], onDelete: SetNull)
+
+    @@index([workshopId])
+}
+
+model VerificationToken {
+    identifier String
+    token      String   @unique
+    expires    DateTime
+    type       String // EMAIL_VERIFICATION, PHONE_VERIFICATION, PASSWORD_RECOVERY
+
+    @@unique([identifier, token])
+}
+
+model Doctor {
+    id           String   @id @default(cuid())
+    userId       String   @unique
+    specialty    String
+    license      String   @unique
+    phone        String
+    about        String?
+    experience   Int? // años de experiencia
+    rating       Float? // promedio de calificaciones
+    totalReviews Int? // total de reseñas
+    createdAt    DateTime @default(now())
+    updatedAt    DateTime @updatedAt
+
+    user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+    appointments Appointment[] @relation("DoctorAppointments")
+    services     Service[]     @relation("DoctorServices")
+    schedules    Schedule[]
+    reviews      Review[]      @relation("DoctorReviews")
+}
+
+model Patient {
+    id        String    @id @default(cuid())
+    userId    String    @unique
+    phone     String
+    birthDate DateTime?
+    gender    String?
+    address   String?
+    createdAt DateTime  @default(now())
+    updatedAt DateTime  @updatedAt
+
+    user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+    appointments Appointment[] @relation("PatientAppointments")
+    reviews      Review[]      @relation("PatientReviews")
+}
+
+model Service {
+    id          String   @id @default(cuid())
+    doctorId    String
+    name        String
+    description String
+    price       Float
+    duration    Int // en minutos
+    isActive    Boolean  @default(true)
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+
+    doctor       Doctor        @relation("DoctorServices", fields: [doctorId], references: [id], onDelete: Cascade)
+    appointments Appointment[] @relation("ServiceAppointments")
+}
+
+model Appointment {
+    id        String            @id @default(cuid())
+    doctorId  String
+    patientId String
+    serviceId String
+    date      DateTime
+    time      String
+    duration  Int // en minutos
+    status    AppointmentStatus @default(PENDING)
+    notes     String?
+    reason    String?
+    createdAt DateTime          @default(now())
+    updatedAt DateTime          @updatedAt
+
+    doctor  Doctor  @relation("DoctorAppointments", fields: [doctorId], references: [id], onDelete: Cascade)
+    patient Patient @relation("PatientAppointments", fields: [patientId], references: [id], onDelete: Cascade)
+    service Service @relation("ServiceAppointments", fields: [serviceId], references: [id], onDelete: Cascade)
+}
+
+model Schedule {
+    id        String   @id @default(cuid())
+    doctorId  String
+    dayOfWeek Int // 0 = Domingo, 1 = Lunes, etc.
+    startTime String
+    endTime   String
+    isActive  Boolean  @default(true)
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    doctor Doctor @relation(fields: [doctorId], references: [id])
+
+    @@unique([doctorId, dayOfWeek])
+}
+
+model Review {
+    id        String   @id @default(cuid())
+    doctorId  String
+    patientId String
+    rating    Int // 1-5
+    comment   String?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    doctor  Doctor  @relation("DoctorReviews", fields: [doctorId], references: [id])
+    patient Patient @relation("PatientReviews", fields: [patientId], references: [id])
+
+    @@unique([doctorId, patientId])
+}
+
+enum Role {
+    DOCTOR
+    PATIENT
+    ADMIN
+    OWNER // dueño de un taller (SaaS)
+}
+
+// ============================================================
+// TALLER MECÁNICO — Administración de trabajo de campo
+// ============================================================
+
+model Vehicle {
+    id     String @id @default(cuid())
+
+    // Taller (tenant) dueño del registro. Null solo en datos previos al modelo SaaS.
+    workshopId String?
+    workshop   Workshop? @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+
+    // Identificación del vehículo
+    make   String // marca, ej. "Chevrolet"
+    model  String // modelo, ej. "Malibu"
+    year   Int? // año
+    engine String? // motor, ej. "V6 3.6L"
+    plate  String? // placas
+    vin    String? // número de serie
+    color  String?
+
+    // Vinculo opcional al catalogo global; los registros existentes siguen siendo validos.
+    catalogVariantId String?
+    catalogVariant   CatalogVariant? @relation(fields: [catalogVariantId], references: [id], onDelete: SetNull)
+
+    // Cliente
+    ownerName  String?
+    ownerPhone String?
+
+    // Recepción
+    arrivalDate DateTime      @default(now()) // cuándo llegó al taller
+    mileage     Int? // kilometraje de llegada
+    fuelLevel   Int? // nivel de combustible en % (0-100)
+    status      VehicleStatus @default(RECEIVED)
+
+    // Trabajo
+    workRequested String? @db.Text // qué se le va a hacer / lo que pidió el cliente
+    diagnosis     String? @db.Text // diagnóstico
+    laborCost     Float   @default(0) // costo de mano de obra estimado/cobrado
+
+    // Seguimiento tipo proyecto
+    promisedDate DateTime? // fecha prometida de entrega
+
+    // Entrega y cierre (histórico)
+    deliveredAt      DateTime?
+    chargedTotal     Float? // total realmente cobrado al cliente
+    workPerformed    String?   @db.Text // resumen de lo que se reparó
+    customerRating   Int? // 1-5
+    customerFeedback String?   @db.Text // opinión del cliente
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    parts  Part[]
+    notes  WorkNote[]
+    images VehicleImage[]
+    notifications CustomerNotification[]
+    inventoryMovements InventoryMovement[]
+    tasks  WorkTask[]
+
+    @@index([status])
+    @@index([workshopId, status])
+    @@index([workshopId, deliveredAt])
+    @@index([arrivalDate])
+    @@index([catalogVariantId])
+}
+
+model Part {
+    id         String   @id @default(cuid())
+    vehicleId  String
+    name       String // nombre de la pieza
+    partNumber String? // número de parte
+    supplier   String? // proveedor / dónde se compró
+    quantity   Int      @default(1)
+    unitCost   Float    @default(0) // costo unitario
+    unitPrice Float? // precio unitario al cliente; null usa costo histórico
+    inventoryItemId String?
+    inventoryItem InventoryItem? @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
+    status     PartStatus @default(RECEIVED) // por llegar o recibida
+    expectedAt DateTime? // fecha estimada de llegada
+    purchasedAt DateTime @default(now())
+    createdAt  DateTime @default(now())
+    updatedAt  DateTime @updatedAt
+
+    vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+    @@index([vehicleId])
+}
+
+model InventoryItem {
+    id String @id @default(cuid())
+    workshopId String?
+    workshop Workshop? @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+    name String
+    sku String?
+    supplier String?
+    stock Int @default(0)
+    minimumStock Int @default(0)
+    unitCost Float @default(0)
+    unitPrice Float?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+    parts Part[]
+    movements InventoryMovement[]
+
+    @@unique([workshopId, sku])
+    @@index([workshopId])
+}
+
+model InventoryMovement {
+    id String @id @default(cuid())
+    itemId String
+    vehicleId String?
+    quantity Int // positivo: entrada/devolución; negativo: consumo/ajuste
+    reason String
+    createdAt DateTime @default(now())
+    item InventoryItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+    vehicle Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+    @@index([itemId, createdAt])
+}
+
+model CustomerNotification {
+    id String @id @default(cuid())
+    vehicleId String
+    kind String
+    recipient String
+    status String @default("PENDING")
+    sentMessageId String? @unique
+    requestId String?
+    documentToken String @unique
+    snapshot Json
+    error String?
+    lastEventAt DateTime?
+    consentConfirmedAt DateTime
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+    vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+    @@index([vehicleId, createdAt])
+}
+
+model WorkNote {
+    id        String   @id @default(cuid())
+    vehicleId String
+    content   String   @db.Text
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+    @@index([vehicleId])
+}
+
+model VehicleImage {
+    id        String   @id @default(cuid())
+    vehicleId String
+    url       String   @db.Text
+    caption   String?
+    createdAt DateTime @default(now())
+
+    vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+    @@index([vehicleId])
+}
+
+// Bitácora inmutable de mensajes enviados por taller. No tiene FK a propósito:
+// borrar un auto o un taller no debe borrar el consumo histórico (métricas y futura facturación por uso).
+model MessageLog {
+    id             String   @id @default(cuid())
+    workshopId     String
+    notificationId String?  @unique
+    sentMessageId  String?  @unique
+    kind           String // REPORT | QUOTE | STATUS
+    channel        String   @default("whatsapp")
+    route          String   @default("SHARED") // SHARED (número de la plataforma) | PROFILE (número del taller)
+    status         String   @default("PENDING") // PENDING, QUEUED, SANDBOX, SENT, DELIVERED, READ, FAILED...
+    sandbox        Boolean  @default(false)
+    attempts       Int      @default(1)
+    lastEventAt    DateTime? // último evento de sent.dm aplicado (evita que uno viejo pise a uno nuevo)
+    createdAt      DateTime @default(now())
+    updatedAt      DateTime @updatedAt
+
+    @@index([workshopId, createdAt])
+    @@index([status])
+}
+
+enum PartStatus {
+    ORDERED // por llegar
+    RECEIVED // ya está en el taller
+}
+
+model Workshop {
+    id        String   @id @default(cuid())
+    name      String
+    phone     String?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    // Suscripción (Stripe)
+    stripeCustomerId     String?   @unique
+    stripeSubscriptionId String?   @unique
+    subscriptionStatus   String    @default("incomplete") // incomplete | active | trialing | past_due | canceled | unpaid
+    currentPeriodEnd     DateTime?
+
+    // Cuenta de administración/pruebas: usa el panel sin pasar por Stripe.
+    billingExempt Boolean @default(false)
+
+    // WhatsApp (sent.dm). Sin perfil propio, los envíos salen del número compartido de la plataforma.
+    sentProfileId  String? // UUID del Sender Profile del taller en sent.dm
+    whatsappStatus String  @default("NONE") // NONE | PENDING | ACTIVE
+    whatsappPhone  String? // número que ve el cliente, solo informativo
+
+    users     User[]
+    vehicles  Vehicle[]
+    inventory InventoryItem[]
+    catalogSubscription CatalogSubscription?
+}
+
+// Suscripcion independiente del plan operativo del taller.
+model CatalogSubscription {
+    id                   String   @id @default(cuid())
+    workshopId           String   @unique
+    stripeSubscriptionId String?  @unique
+    status               String   @default("incomplete")
+    currentPeriodEnd     DateTime?
+    createdAt            DateTime @default(now())
+    updatedAt            DateTime @updatedAt
+
+    workshop Workshop @relation(fields: [workshopId], references: [id], onDelete: Cascade)
+}
+
+model WorkTask {
+    id        String    @id @default(cuid())
+    vehicleId String
+    title     String
+    done      Boolean   @default(false)
+    doneAt    DateTime?
+    createdAt DateTime  @default(now())
+
+    vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+
+    @@index([vehicleId])
+}
+
+enum VehicleStatus {
+    RECEIVED // recibido
+    DIAGNOSING // en diagnóstico
+    WAITING_PARTS // esperando piezas
+    IN_PROGRESS // en reparación
+    READY // listo para entrega
+    DELIVERED // entregado
+}
+
+enum AppointmentStatus {
+    PENDING
+    CONFIRMED
+    COMPLETED
+    CANCELLED
+    NO_SHOW
+}
+
+// ============================================================
+// CATALOGO TECNICO — global, independiente de los talleres
+// ============================================================
+
+model CatalogMake {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  countryCode String?  @db.VarChar(2) // ISO 3166-1 alpha-2, si se conoce
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  models      CatalogModel[]
+  engines     CatalogEngine[]
+  externalIds CatalogMakeExternalId[]
+  images      CatalogImage[]
+
+  @@index([name])
+}
+
+model CatalogModel {
+  id        String                 @id @default(cuid())
+  makeId    String
+  name      String
+  slug      String
+  category  CatalogVehicleCategory @default(OTHER)
+  active    Boolean                @default(true)
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+
+  make        CatalogMake              @relation(fields: [makeId], references: [id], onDelete: Restrict)
+  generations CatalogGeneration[]
+  variants    CatalogVariant[]
+  externalIds CatalogModelExternalId[]
+  images      CatalogImage[]
+
+  @@unique([makeId, slug])
+  @@index([makeId, name])
+}
+
+model CatalogGeneration {
+  id        String   @id @default(cuid())
+  modelId   String
+  code      String // identificador estable dentro del modelo (p. ej. "mk7")
+  name      String?
+  yearFrom  Int?
+  yearTo    Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  model    CatalogModel     @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  variants CatalogVariant[]
+  images   CatalogImage[]
+
+  @@unique([modelId, code])
+}
+
+model CatalogEngine {
+  id             String           @id @default(cuid())
+  makeId         String
+  code           String // codigo interno estable; no necesariamente el codigo OEM
+  oemCode        String?
+  name           String?
+  displacementCc Int?
+  cylinders      Int?
+  fuelType       CatalogFuelType?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  make     CatalogMake      @relation(fields: [makeId], references: [id], onDelete: Restrict)
+  variants CatalogVariant[]
+
+  @@unique([makeId, code])
+  @@index([oemCode])
+}
+
+// Una variante identifica ano-modelo, mercado y configuracion. El code obligatorio
+// evita duplicados que una clave compuesta con columnas opcionales no detectaria.
+model CatalogVariant {
+  id           String   @id @default(cuid())
+  modelId      String
+  generationId String?
+  engineId     String?
+  year         Int
+  marketCode   String   @db.VarChar(2)
+  code         String // slug estable dentro de modelo/ano/mercado
+  trim         String?
+  transmission String?
+  drivetrain   String?
+  bodyStyle    String?
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  model       CatalogModel               @relation(fields: [modelId], references: [id], onDelete: Restrict)
+  generation  CatalogGeneration?         @relation(fields: [generationId], references: [id], onDelete: SetNull)
+  engine      CatalogEngine?             @relation(fields: [engineId], references: [id], onDelete: SetNull)
+  externalIds CatalogVariantExternalId[]
+  fitments    CatalogDocumentFitment[]
+  specs       CatalogSpecification[]
+  vehicles    Vehicle[]
+  images      CatalogImage[]
+
+  @@unique([modelId, year, marketCode, code])
+  @@index([modelId, year, marketCode])
+  @@index([generationId])
+  @@index([engineId])
+}
+
+model CatalogSource {
+  id              String             @id @default(cuid())
+  key             String             @unique // p. ej. nhtsa-vpic, inegi-raiavl
+  name            String
+  homepageUrl     String             @db.Text
+  termsUrl        String?            @db.Text
+  licenseNote     String?            @db.Text
+  reusePolicy     CatalogReusePolicy @default(REVIEW_REQUIRED)
+  attributionText String?            @db.Text
+  reviewedAt      DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  makeIds    CatalogMakeExternalId[]
+  modelIds   CatalogModelExternalId[]
+  variantIds CatalogVariantExternalId[]
+  documents  CatalogDocument[]
+  specs      CatalogSpecification[]
+  importRuns CatalogImportRun[]
+  images     CatalogImage[]
+}
+
+// Una imagen pertenece a un solo nivel del catálogo. El importador valida que
+// exactamente una de las cuatro FK esté presente antes de publicar.
+model CatalogImage {
+  id             String               @id @default(cuid())
+  sourceId       String
+  sourceFileId   String               // título/ID estable del archivo en la fuente
+  sourceUrl      String               @db.Text
+  originalUrl    String?              @db.Text
+  blobUrl        String?              @db.Text
+  blobPath       String?              @db.Text
+  kind           CatalogImageKind
+  makeId         String?
+  modelId        String?
+  generationId   String?
+  variantId      String?
+  year           Int?
+  marketCode     String?              @db.VarChar(2)
+  trim           String?
+  view           String?              // frente, lateral, interior, etc.
+  caption        String?
+  author         String?
+  license        String?
+  licenseUrl     String?              @db.Text
+  attribution    String?              @db.Text
+  mimeType       String?
+  width          Int?
+  height         Int?
+  sha256         String?              @db.VarChar(64)
+  status         CatalogContentStatus @default(DRAFT)
+  reviewedAt     DateTime?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  source     CatalogSource      @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  make       CatalogMake?       @relation(fields: [makeId], references: [id], onDelete: Cascade)
+  model      CatalogModel?      @relation(fields: [modelId], references: [id], onDelete: Cascade)
+  generation CatalogGeneration? @relation(fields: [generationId], references: [id], onDelete: Cascade)
+  variant    CatalogVariant?    @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceId, sourceFileId])
+  @@index([makeId, kind, status])
+  @@index([modelId, kind, status])
+  @@index([generationId, kind, status])
+  @@index([variantId, kind, status])
+}
+
+// Las referencias externas permiten fusionar fuentes sin usar sus nombres como IDs.
+model CatalogMakeExternalId {
+  makeId     String
+  sourceId   String
+  externalId String
+  sourceUrl  String? @db.Text
+
+  make   CatalogMake   @relation(fields: [makeId], references: [id], onDelete: Cascade)
+  source CatalogSource @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+
+  @@id([sourceId, externalId])
+  @@index([makeId, sourceId])
+}
+
+model CatalogModelExternalId {
+  modelId    String
+  sourceId   String
+  externalId String
+  sourceUrl  String? @db.Text
+
+  model  CatalogModel  @relation(fields: [modelId], references: [id], onDelete: Cascade)
+  source CatalogSource @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+
+  @@id([sourceId, externalId])
+  @@index([modelId, sourceId])
+}
+
+model CatalogVariantExternalId {
+  variantId  String
+  sourceId   String
+  externalId String
+  sourceUrl  String? @db.Text
+
+  variant CatalogVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  source  CatalogSource  @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+
+  @@id([sourceId, externalId])
+  @@index([variantId, sourceId])
+}
+
+// Manuales, procedimientos, boletines y diagramas comparten metadatos y licencia.
+// El archivo en si vive fuera de PostgreSQL; nunca se infiere permiso por ser publico.
+model CatalogDocument {
+  id          String               @id @default(cuid())
+  sourceId    String
+  externalId  String? // identificador del documento en la fuente, para upsert
+  kind        CatalogDocumentKind
+  title       String
+  language    String               @default("es") @db.VarChar(8)
+  sourceUrl   String?              @db.Text
+  publishedAt DateTime?
+  reviewedAt  DateTime?
+  rightsNote  String?              @db.Text
+  status      CatalogContentStatus @default(DRAFT)
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  source   CatalogSource            @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  fitments CatalogDocumentFitment[]
+  assets   CatalogAsset[]
+  specs    CatalogSpecification[]
+
+  @@index([kind, status])
+  @@index([sourceId])
+  @@unique([sourceId, externalId])
+}
+
+model CatalogDocumentFitment {
+  documentId String
+  variantId  String
+  note       String?
+
+  document CatalogDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  variant  CatalogVariant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@id([documentId, variantId])
+  @@index([variantId])
+}
+
+model CatalogAsset {
+  id          String           @id @default(cuid())
+  documentId  String
+  kind        CatalogAssetKind
+  storageKey  String?          @db.Text // solo contenido que podemos alojar
+  externalUrl String?          @db.Text // enlace a la fuente cuando no hay permiso de copia
+  mimeType    String?
+  sha256      String?          @db.VarChar(64)
+  pageNumber  Int?
+  caption     String?
+  createdAt   DateTime         @default(now())
+
+  document CatalogDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId, kind])
+}
+
+// Valores concretos como capacidad de aceite o par de apriete, siempre con fuente.
+model CatalogSpecification {
+  id         String               @id @default(cuid())
+  variantId  String
+  sourceId   String
+  externalId String? // identificador de la fila en la fuente, si existe
+  documentId String?
+  system     String // motor, frenos, electrico, etc.
+  key        String // oil_capacity, wheel_torque, etc.
+  value      String               @db.Text // conserva rangos y condiciones, sin redondear
+  unit       String?
+  note       String?              @db.Text
+  status     CatalogContentStatus @default(DRAFT)
+  verifiedAt DateTime?
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+
+  variant  CatalogVariant   @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  source   CatalogSource    @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  document CatalogDocument? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  @@index([variantId, system, key])
+  @@index([sourceId])
+  @@unique([sourceId, externalId])
+}
+
+model CatalogImportRun {
+  id         String              @id @default(cuid())
+  sourceId   String
+  status     CatalogImportStatus @default(RUNNING)
+  startedAt  DateTime            @default(now())
+  finishedAt DateTime?
+  counts     Json?
+  error      String?             @db.Text
+
+  source CatalogSource @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+
+  @@index([sourceId, startedAt])
+}
+
+enum CatalogVehicleCategory {
+  CAR
+  SUV
+  PICKUP
+  VAN
+  MOTORCYCLE
+  TRUCK
+  BUS
+  OTHER
+}
+
+enum CatalogFuelType {
+  GASOLINE
+  DIESEL
+  HYBRID
+  PLUG_IN_HYBRID
+  ELECTRIC
+  LPG
+  CNG
+  OTHER
+}
+
+enum CatalogReusePolicy {
+  OPEN_REUSE
+  LINK_ONLY
+  LICENSED
+  REVIEW_REQUIRED
+}
+
+enum CatalogDocumentKind {
+  OWNER_MANUAL
+  REPAIR_MANUAL
+  PROCEDURE
+  WIRING_DIAGRAM
+  TECHNICAL_BULLETIN
+  RECALL
+  OTHER
+}
+
+enum CatalogAssetKind {
+  PDF
+  IMAGE
+  DIAGRAM
+  VIDEO
+  OTHER
+}
+
+enum CatalogImageKind {
+  LOGO
+  PHOTO
+}
+
+enum CatalogContentStatus {
+  DRAFT
+  REVIEWED
+  PUBLISHED
+  ARCHIVED
+}
+
+enum CatalogImportStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
